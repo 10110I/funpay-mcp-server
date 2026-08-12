@@ -21,9 +21,10 @@ def test_imports() -> None:
         SaveLotResult, SendMessageResult, SubCategory, UserProfile,
     )
     from funpay_mcp.parsers import (
-        parse_profile, parse_balance, parse_chats, parse_chat_history,
-        parse_orders, parse_order, parse_my_lots, parse_lot_fields,
-        parse_categories, parse_subcategories, parse_user_profile,
+        parse_chat_bookmarks, parse_chat_history, parse_orders_counters,
+        parse_runner_objects, parse_profile, parse_balance, parse_trade_page,
+        parse_order_html, parse_my_lots, parse_categories, parse_subcategories,
+        parse_lot_fields,
     )
     from funpay_mcp.server import mcp, _build_account
     assert __version__
@@ -50,19 +51,21 @@ def test_server_requires_env() -> None:
             os.environ["FUNPAY_GOLDEN_KEY"] = old
 
 
-def test_parsers_handle_empty_html() -> None:
+def test_parsers_handle_empty_inputs() -> None:
     from funpay_mcp.parsers import (
-        parse_chat_history, parse_chats, parse_orders, parse_my_lots,
-        parse_categories, parse_subcategories, parse_lot_fields, parse_user_profile,
+        parse_chat_bookmarks, parse_chat_history, parse_orders_counters,
+        parse_runner_objects, parse_trade_page, parse_my_lots,
+        parse_categories, parse_subcategories, parse_lot_fields,
     )
-    assert parse_chat_history("") == []
-    assert parse_chats("") == []
-    assert parse_orders("")[1] == []
+    assert parse_chat_bookmarks([]) == []
+    assert parse_chat_history([]) == {}
+    assert parse_orders_counters([]) == {"buyer": None, "seller": None}
+    assert parse_runner_objects([]) == {}
+    assert parse_trade_page("")[1] == []
     assert parse_my_lots("") == []
     assert parse_categories("") == []
     assert parse_subcategories("", 1) == []
     assert parse_lot_fields("") == {}
-    assert parse_user_profile("", 0)["id"] == 0
 
 
 def test_balance_parser_missing_widget() -> None:
@@ -81,3 +84,27 @@ def test_models_serialize() -> None:
     assert b.available_rub == 5.0
     m = Message(id=1, chat_id=42, text="hi")
     assert m.is_incoming is False
+
+
+def test_chat_history_runner_payload() -> None:
+    from funpay_mcp.parsers import parse_chat_history
+    payload = [
+        {
+            "type": "chat_node",
+            "id": 123,
+            "tag": "abc",
+            "data": {
+                "node": {"id": 123, "name": "users-1-2", "silent": False},
+                "messages": [
+                    {"id": 1, "author": 0, "html": "<div class=\"chat-msg\"><div class=\"chat-msg-text\">hi</div></div>"},
+                    {"id": 2, "author": 1, "html": "<div class=\"chat-msg\"><div class=\"chat-msg-text\">hello</div></div>"},
+                ],
+            },
+        }
+    ]
+    history = parse_chat_history(payload, self_id=1)
+    assert 123 in history
+    assert len(history[123]) == 2
+    assert history[123][0]["text"] == "hi"
+    assert history[123][1]["is_incoming"] is False
+    assert history[123][0]["is_incoming"] is True

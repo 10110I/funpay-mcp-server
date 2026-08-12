@@ -8,6 +8,7 @@ FunPayCardinal.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Literal
@@ -17,23 +18,23 @@ from bs4 import BeautifulSoup
 
 
 class FunPayError(Exception):
-    """Base exception for FunPay client errors."""
+    pass
 
 
 class UnauthorizedError(FunPayError):
-    """Golden key is invalid or session has been signed out."""
+    pass
 
 
 class RequestFailedError(FunPayError):
-    """FunPay returned a non-2xx response where one was expected."""
+    pass
 
 
 class RateLimitedError(FunPayError):
-    """FunPay returned 429 or an explicit rate-limit message."""
+    pass
 
 
 class RefundError(FunPayError):
-    """FunPay rejected a refund request."""
+    pass
 
 
 FunPayLocale = Literal["ru", "en", "uk"]
@@ -41,7 +42,7 @@ FunPayLocale = Literal["ru", "en", "uk"]
 
 class FunPayClient:
     BASE_URL = "https://funpay.com"
-    FUNPAY_API_HOSTS = {"funpay.com", "www.funpay.com"}
+    RUNNER_URL = "runner/"
 
     def __init__(
         self,
@@ -61,45 +62,19 @@ class FunPayClient:
         self.timeout = timeout
         self.proxy = proxy
         self.locale: FunPayLocale = locale
-        self.phpsessid: str | None = None
-        self.cookies: dict[str, str] = {}
-        self.csrf_token: str | None = None
-        self.id: int | None = None
-        self.username: str | None = None
-        self.last_request_at: float = 0.0
-        self._min_interval = 0.4
         self.session = requests.Session()
-        self.session.headers.update(
-            {
-                "User-Agent": self.user_agent,
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-            }
-        )
+        self.session.headers.update({
+            "User-Agent": self.user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+        })
         if proxy:
             self.session.proxies.update(proxy)
-
-    def _is_api_method(self, api_method: str) -> bool:
-        if api_method.startswith("http://") or api_method.startswith("https://"):
-            host = api_method.split("/")[2] if len(api_method.split("/")) > 2 else ""
-            return host in self.FUNPAY_API_HOSTS
-        return not api_method.startswith("/")
-
-    def _normalize_url(self, api_method: str) -> str:
-        if api_method.startswith("http"):
-            return api_method
-        if api_method.startswith("/"):
-            return f"{self.BASE_URL}{api_method}"
-        return f"{self.BASE_URL}/{api_method}"
-
-    def _build_cookies(self, exclude_phpsessid: bool = False) -> dict[str, str]:
-        cookies = {"golden_key": self.golden_key}
-        if not self._is_api_method("placeholder"):
-            cookies["cookie_prefs"] = "1"
-        cookies.update(self.cookies)
-        if self.phpsessid and not exclude_phpsessid:
-            cookies["PHPSESSID"] = self.phpsessid
-        return cookies
+        self.id: int | None = None
+        self.username: str | None = None
+        self.csrf_token: str | None = None
+        self.last_request_at: float = 0.0
+        self._min_interval = 0.4
 
     def _throttle(self) -> None:
         elapsed = time.monotonic() - self.last_request_at
@@ -107,32 +82,37 @@ class FunPayClient:
             time.sleep(self._min_interval - elapsed)
         self.last_request_at = time.monotonic()
 
-    def _extract_csrf(self, html: str) -> str | None:
+    def _build_cookies(self) -> dict[str, str]:
+        cookies = {"golden_key": self.golden_key, "cookie_prefs": "1"}
+        for c in self.session.cookies:
+            cookies[c.name] = c.value
+        return cookies
+
+    def _extract_app_data(self, html: str) -> dict[str, Any]:
         m = re.search(r'data-app-data="([^"]+)"', html)
         if not m:
-            return None
+            return {}
         raw = m.group(1).replace("&quot;", '"').replace("&amp;", "&")
+        out: dict[str, Any] = {}
+        uid = re.search(r'"userId"\s*:\s*(\d+)', raw)
+        if uid:
+            out["user_id"] = int(uid.group(1))
         for key in ("csrf-token", "csrfToken", "csrf_token"):
-            m2 = re.search(rf'"{key}"\s*:\s*"([^"]+)"', raw)
-            if m2:
-                return m2.group(1)
-        return None
+            t = re.search(rf'"{key}"\s*:\s*"([^"]+)"', raw)
+            if t:
+                out["csrf_token"] = t.group(1)
+                break
+        return out
 
-    def _extract_self(self, html: str) -> tuple[int | None, str | None]:
-        m = re.search(r'data-app-data="([^"]+)"', html)
-        if m:
-            raw = m.group(1).replace("&quot;", '"').replace("&amp;", "&")
-            uid_m = re.search(r'"userId"\s*:\s*(\d+)', raw)
-            if uid_m:
-                user_id = int(uid_m.group(1))
-            else:
-                user_id = None
+    def _extract_self_from_html(self, html: str) -> tuple[int | None, str | None]:
+        app = self._extract_app_data(html)
+        if app.get("user_id") is not None:
             soup = BeautifulSoup(html, "lxml")
             username = None
-            name_node = soup.find("div", class_="user-link-name")
-            if name_node:
-                username = name_node.get_text(strip=True) or None
-            return user_id, username
+            node = soup.find("div", class_="user-link-name")
+            if node:
+                username = node.get_text(strip=True) or None
+            return app["user_id"], username
         m = re.search(r'<meta name="user-id" content="(\d+)">', html)
         if m:
             return int(m.group(1)), None
@@ -141,43 +121,28 @@ class FunPayClient:
     def request(
         self,
         method: Literal["get", "post"],
-        api_method: str,
+        path: str,
         headers: dict[str, str] | None = None,
-        payload: Any = None,
+        params: dict[str, Any] | None = None,
+        data: Any = None,
         *,
-        exclude_phpsessid: bool = False,
         raise_not_200: bool = False,
     ) -> requests.Response:
-        url = self._normalize_url(api_method)
-        is_api = self._is_api_method(api_method)
-        cookies = {"golden_key": self.golden_key}
-        if is_api:
-            cookies.update(self.cookies)
+        if path.startswith("http"):
+            url = path
+        elif path.startswith("/"):
+            url = f"{self.BASE_URL}{path}"
         else:
-            cookies["cookie_prefs"] = "1"
-            cookies.update(self.cookies)
-            if self.phpsessid and not exclude_phpsessid:
-                cookies["PHPSESSID"] = self.phpsessid
-
+            url = f"{self.BASE_URL}/{path}"
+        cookies = self._build_cookies()
         req_headers = dict(self.session.headers)
         if headers:
             req_headers.update(headers)
-
         self._throttle()
         if method == "get":
-            response = self.session.get(
-                url, headers=req_headers, cookies=cookies, params=payload if is_api else None,
-                timeout=self.timeout,
-            )
+            response = self.session.get(url, headers=req_headers, cookies=cookies, params=params, timeout=self.timeout)
         else:
-            response = self.session.post(
-                url, headers=req_headers, cookies=cookies, data=payload, timeout=self.timeout,
-            )
-
-        new_phpsessid = response.cookies.get("PHPSESSID")
-        if new_phpsessid:
-            self.phpsessid = new_phpsessid
-
+            response = self.session.post(url, headers=req_headers, cookies=cookies, params=params, data=data, timeout=self.timeout)
         if response.status_code == 429:
             raise RateLimitedError(f"FunPay returned 429 for {url}")
         if raise_not_200 and response.status_code != 200:
@@ -186,41 +151,54 @@ class FunPayClient:
             )
         return response
 
-    def get(self, api_method: str, headers: dict[str, str] | None = None, **params: Any) -> requests.Response:
-        return self.request("get", api_method, headers=headers, payload=params)
+    def get(self, path: str, headers: dict[str, str] | None = None, *, raise_not_200: bool = False, **params: Any) -> requests.Response:
+        return self.request("get", path, headers=headers, params=params, raise_not_200=raise_not_200)
 
-    def post(
-        self,
-        api_method: str,
-        payload: dict[str, Any] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> requests.Response:
-        return self.request("post", api_method, headers=headers, payload=payload or {})
+    def post(self, path: str, data: Any = None, headers: dict[str, str] | None = None, *, raise_not_200: bool = False) -> requests.Response:
+        return self.request("post", path, headers=headers, data=data, raise_not_200=raise_not_200)
 
-    def initialize(self) -> None:
-        response = self.get("/", raise_not_200=True)
-        html = response.text
-        csrf = self._extract_csrf(html)
-        if not csrf:
-            raise UnauthorizedError("Could not find CSRF token; check the golden_key")
-        self.csrf_token = csrf
-        user_id, username = self._extract_self(html)
-        if user_id is None:
-            raise UnauthorizedError("Could not detect self user-id; check the golden_key")
-        self.id = user_id
-        self.username = username
-        soup = BeautifulSoup(html, "lxml")
-        active_sales_el = soup.find("a", href=re.compile(r"/orders/trade"))
-        if active_sales_el:
-            counter = active_sales_el.find("span", class_="counter")
-            if counter and counter.text.strip().isdigit():
-                pass
+    def initialize(self) -> tuple[int, str, str]:
+        response = self.get("", raise_not_200=True)
+        app = self._extract_app_data(response.text)
+        if not app.get("user_id") or not app.get("csrf_token"):
+            raise UnauthorizedError("Profile not detected; check the golden_key")
+        self.id = app["user_id"]
+        self.csrf_token = app["csrf_token"]
+        soup = BeautifulSoup(response.text, "lxml")
+        name_node = soup.find("div", class_="user-link-name")
+        self.username = name_node.get_text(strip=True) if name_node else None
+        return self.id, self.username or "", self.csrf_token
 
     def ensure_initialized(self) -> None:
         if not self.csrf_token or not self.id:
             self.initialize()
 
+    def runner(
+        self,
+        objects: list[dict[str, Any]],
+        request: Any = None,
+    ) -> list[dict[str, Any]]:
+        self.ensure_initialized()
+        headers = {
+            "accept": "*/*",
+            "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "x-requested-with": "XMLHttpRequest",
+        }
+        payload = {
+            "objects": json.dumps(objects),
+            "request": "false" if request is None else json.dumps(request),
+            "csrf_token": self.csrf_token,
+        }
+        response = self.post(self.RUNNER_URL, data=payload, headers=headers, raise_not_200=True)
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise RequestFailedError(f"runner/ did not return JSON: {response.text[:200]}") from exc
+        if isinstance(data, dict) and data.get("error"):
+            raise UnauthorizedError(data.get("msg") or "runner/ error")
+        return data.get("objects", [])
+
     def update_csrf_from_html(self, html: str) -> None:
-        token = self._extract_csrf(html)
-        if token:
-            self.csrf_token = token
+        app = self._extract_app_data(html)
+        if app.get("csrf_token"):
+            self.csrf_token = app["csrf_token"]

@@ -1,6 +1,4 @@
-"""HTML parsers for FunPay pages. Each parser returns plain dicts; the wrapper
-turns them into Pydantic models.
-"""
+"""Parsers for FunPay runner/ JSON responses and trade page HTML."""
 from __future__ import annotations
 
 import re
@@ -19,89 +17,173 @@ def _text(node):
     return node.get_text(" ", strip=True) or None
 
 
-def _extract_app_data(soup: BeautifulSoup) -> dict[str, Any]:
-    node = soup.find(attrs={"data-app-data": True})
-    if not node:
-        return {}
-    raw = (node.get("data-app-data") or "").replace("&quot;", '"').replace("&amp;", "&")
-    out: dict[str, Any] = {}
-    uid_m = re.search(r'"userId"\s*:\s*(\d+)', raw)
-    if uid_m:
-        out["user_id"] = int(uid_m.group(1))
-    for key in ("csrf-token", "csrfToken", "csrf_token"):
-        m = re.search(rf'"{key}"\s*:\s*"([^"]+)"', raw)
-        if m:
-            out["csrf_token"] = m.group(1)
-            break
+def parse_runner_objects(objects: list[dict]) -> dict[str, list[dict]]:
+    """Group runner/ response objects by type."""
+    out: dict[str, list[dict]] = {}
+    for obj in objects or []:
+        t = obj.get("type")
+        if t:
+            out.setdefault(t, []).append(obj)
     return out
+
+
+def parse_chat_bookmarks(objects: list[dict]) -> list[dict]:
+    """Parse `chat_bookmarks` runner object -> list of chat shortcuts."""
+    for obj in objects or []:
+        if obj.get("type") != "chat_bookmarks":
+            continue
+        html = (obj.get("data") or {}).get("html") or ""
+        if not html:
+            return []
+        soup = BeautifulSoup(html, "lxml")
+        chats: list[dict] = []
+        for node in soup.find_all("a", class_="contact-item"):
+            cid_raw = node.get("data-id")
+            try:
+                chat_id = int(cid_raw) if cid_raw else 0
+            except (TypeError, ValueError):
+                chat_id = 0
+            name = _text(node.find("div", class_="media-user-name"))
+            if not name:
+                name = _text(node.find("div", class_="contact-item-name")) or _text(node)
+            last_text = _text(node.find("div", class_="contact-item-message"))
+            last_date = _text(node.find("div", class_="contact-item-time"))
+            unread = "unread" in (node.get("class") or [])
+            last_msg_id_raw = node.get("data-node-msg") or node.get("data-user-msg")
+            last_msg_id = int(last_msg_id_raw) if last_msg_id_raw and last_msg_id_raw.isdigit() else None
+            chats.append({
+                "id": chat_id,
+                "name": name or "",
+                "last_message_text": last_text,
+                "last_message_author": None,
+                "last_message_date": last_date,
+                "unread_count": 1 if unread else 0,
+                "interlocutor_id": None,
+                "tag": obj.get("tag"),
+                "last_message_id": last_msg_id,
+            })
+        return chats
+    return []
+
+
+def parse_chat_history(objects: list[dict], self_id: int | None = None) -> dict[int, list[dict]]:
+    """Parse `chat_node` runner objects -> {chat_id: [messages]}."""
+    out: dict[int, list[dict]] = {}
+    for obj in objects or []:
+        if obj.get("type") != "chat_node":
+            continue
+        data = obj.get("data") or {}
+        node = data.get("node") or {}
+        chat_id = node.get("id") or obj.get("id")
+        try:
+            chat_id_int = int(chat_id) if chat_id is not None else 0
+        except (TypeError, ValueError):
+            chat_id_int = 0
+        messages: list[dict] = []
+        for raw in data.get("messages", []):
+            msg_id = raw.get("id")
+            author_id = raw.get("author")
+            html = raw.get("html") or ""
+            text = _extract_message_text(html, author_id)
+            author_name = _extract_message_author(html)
+            is_incoming = bool(self_id is not None and author_id not in (None, self_id))
+            messages.append({
+                "id": msg_id,
+                "text": text,
+                "chat_id": chat_id_int,
+                "author": author_name,
+                "author_id": author_id,
+                "is_incoming": is_incoming,
+                "image_link": _extract_image_link(html),
+                "timestamp": _extract_message_date(html),
+                "html": html,
+                "tag": obj.get("tag"),
+            })
+        out[chat_id_int] = messages
+    return out
+
+
+def parse_orders_counters(objects: list[dict]) -> dict[str, int | None]:
+    for obj in objects or []:
+        if obj.get("type") != "orders_counters":
+            continue
+        data = obj.get("data") or {}
+        return {
+            "buyer": data.get("buyer"),
+            "seller": data.get("seller"),
+        }
+    return {"buyer": None, "seller": None}
+
+
+def _extract_message_text(html: str, author_id: int | None) -> str | None:
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "lxml")
+    if author_id == 0:
+        alert = soup.find("div", role="alert")
+        if alert:
+            return alert.get_text(" ", strip=True) or None
+    text_node = soup.find("div", class_="chat-msg-text")
+    if text_node:
+        return text_node.get_text(" ", strip=True) or None
+    return None
+
+
+def _extract_message_author(html: str) -> str | None:
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "lxml")
+    name_node = soup.find("div", class_="media-user-name")
+    if not name_node:
+        return None
+    link = name_node.find("a")
+    if link:
+        return link.get_text(strip=True) or None
+    label = name_node.find("span", class_=re.compile(r"label"))
+    if label:
+        return label.get_text(strip=True) or None
+    return name_node.get_text(" ", strip=True) or None
+
+
+def _extract_message_date(html: str) -> str | None:
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "lxml")
+    date_node = soup.find("div", class_="chat-msg-date")
+    if date_node:
+        return date_node.get("title") or date_node.get_text(strip=True) or None
+    return None
+
+
+def _extract_image_link(html: str) -> str | None:
+    if not html:
+        return None
+    soup = BeautifulSoup(html, "lxml")
+    img = soup.find("a", class_="chat-img-link") or soup.find("a", class_="chat-img")
+    if img and img.get("href"):
+        href = img["href"]
+        return href if href.startswith("http") else urljoin(_BASE_URL, href)
+    return None
 
 
 def parse_profile(html: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
-    app = _extract_app_data(soup)
-    user_id = app.get("user_id")
-    username = None
+    app_m = re.search(r'data-app-data="([^"]+)"', html)
+    user_id = None
+    if app_m:
+        raw = app_m.group(1).replace("&quot;", '"').replace("&amp;", "&")
+        uid = re.search(r'"userId"\s*:\s*(\d+)', raw)
+        if uid:
+            user_id = int(uid.group(1))
     if user_id is None:
         m = re.search(r'<meta name="user-id" content="(\d+)">', html)
         if m:
             user_id = int(m.group(1))
+    username = None
     name_node = soup.find("div", class_="user-link-name")
     if name_node:
-        text = name_node.get_text(strip=True)
-        if text:
-            username = text
-    active_sales = None
-    active_purchases = None
-    sales_link = soup.find("a", href=re.compile(r"/orders/trade"))
-    if sales_link:
-        counter = sales_link.find("span", class_="counter")
-        if counter and counter.text.strip().isdigit():
-            active_sales = int(counter.text.strip())
-    buy_link = soup.find("a", href=re.compile(r"/orders/buy"))
-    if buy_link:
-        counter = buy_link.find("span", class_="counter")
-        if counter and counter.text.strip().isdigit():
-            active_purchases = int(counter.text.strip())
-    return {
-        "id": user_id,
-        "username": username,
-        "active_sales": active_sales,
-        "active_purchases": active_purchases,
-    }
-
-
-def parse_user_profile(html: str, user_id: int) -> dict:
-    soup = BeautifulSoup(html, "lxml")
-    name_node = soup.find("span", class_="mr4")
-    username = _text(name_node) or ""
-    status_node = soup.find("span", class_="media-user-status")
-    status = _text(status_node)
-    avatar = ""
-    avatar_div = soup.find("div", class_="avatar-photo")
-    if avatar_div and avatar_div.get("style"):
-        m = re.search(r"url\(([^)]+)\)", avatar_div["style"])
-        if m:
-            raw = m.group(1).strip().strip("' '")
-            if raw.startswith("http"):
-                avatar = raw
-            else:
-                avatar = urljoin(_BASE_URL, raw)
-    banned = bool(soup.find("span", class_="label-danger"))
-    reg_date = None
-    reg_node = soup.find("div", class_="media-user-info")
-    if reg_node:
-        for line in reg_node.get_text("\n", strip=True).splitlines():
-            if "Регистрация" in line or "Registration" in line:
-                reg_date = line.split(":", 1)[-1].strip() or None
-                break
-    return {
-        "id": user_id,
-        "username": username,
-        "status": status,
-        "avatar": avatar or None,
-        "banned": banned,
-        "registration_date": reg_date,
-    }
+        username = name_node.get_text(strip=True) or None
+    return {"id": user_id, "username": username}
 
 
 def parse_balance(html: str) -> dict:
@@ -120,170 +202,25 @@ def parse_balance(html: str) -> dict:
                 "total_eur": float(sel["data-balance-total-eur"]),
                 "available_eur": float(sel["data-balance-eur"]),
             }
-        raise ValueError("balance widget not found; golden_key invalid?")
+        raise ValueError("balance widget not found")
     text = badge.get_text(" ", strip=True)
     m = re.search(r"([\d.,]+)", text)
     if not m:
         raise ValueError("balance number not parsed")
     value = float(m.group(1).replace(",", "."))
-    if "₽" in text or "руб" in text.lower() or "rub" in text.lower():
-        return {
-            "total_rub": value, "available_rub": value,
-            "total_usd": 0.0, "available_usd": 0.0,
-            "total_eur": 0.0, "available_eur": 0.0,
-        }
-    if "$" in text or "usd" in text.lower():
-        return {
-            "total_rub": 0.0, "available_rub": 0.0,
-            "total_usd": value, "available_usd": value,
-            "total_eur": 0.0, "available_eur": 0.0,
-        }
-    if "€" in text or "eur" in text.lower():
-        return {
-            "total_rub": 0.0, "available_rub": 0.0,
-            "total_usd": 0.0, "available_usd": 0.0,
-            "total_eur": value, "available_eur": value,
-        }
     return {
-        "total_rub": value, "available_rub": value,
-        "total_usd": 0.0, "available_usd": 0.0,
-        "total_eur": 0.0, "available_eur": 0.0,
+        "total_rub": value if "₽" in text or "руб" in text.lower() else 0.0,
+        "available_rub": value if "₽" in text or "руб" in text.lower() else 0.0,
+        "total_usd": value if "$" in text else 0.0,
+        "available_usd": value if "$" in text else 0.0,
+        "total_eur": value if "€" in text else 0.0,
+        "available_eur": value if "€" in text else 0.0,
     }
 
 
-def parse_chat_history(payload) -> list:
-    if not payload:
-        return []
-    if isinstance(payload, str):
-        s = payload.strip()
-        if s.startswith("{"):
-            try:
-                import json
-                data = json.loads(s)
-            except ValueError:
-                soup = BeautifulSoup(payload, "lxml")
-                return _parse_chat_history_html(soup)
-        else:
-            soup = BeautifulSoup(payload, "lxml")
-            return _parse_chat_history_html(soup)
-    else:
-        data = payload
-    messages = []
-    chat = data.get("chat", data) if isinstance(data, dict) else {}
-    node = chat.get("node", {}) if isinstance(chat, dict) else {}
-    chat_id = node.get("id") if isinstance(node, dict) else None
-    raw_msgs = chat.get("messages", []) if isinstance(chat, dict) else []
-    for raw in raw_msgs:
-        if not isinstance(raw, dict):
-            continue
-        try:
-            msg_id = int(raw.get("id") or 0)
-        except (TypeError, ValueError):
-            continue
-        text = raw.get("text") or raw.get("message")
-        author = raw.get("author") or raw.get("authorName") or raw.get("username")
-        author_id = raw.get("author_id") or raw.get("userId") or raw.get("user_id")
-        try:
-            author_id = int(author_id) if author_id is not None else None
-        except (TypeError, ValueError):
-            author_id = None
-        image_link = raw.get("image") or raw.get("imageLink")
-        timestamp = raw.get("time") or raw.get("timestamp") or raw.get("date")
-        incoming = raw.get("incoming")
-        if incoming is None:
-            incoming = bool(raw.get("isIncoming"))
-        messages.append({
-            "id": msg_id,
-            "text": text,
-            "chat_id": chat_id,
-            "author": author,
-            "author_id": author_id,
-            "image_link": image_link,
-            "html": None,
-            "timestamp": timestamp,
-            "is_incoming": bool(incoming),
-        })
-    return messages
-
-
-def _parse_chat_history_html(soup) -> list:
-    messages = []
-    for node in soup.find_all("div", class_="chat-msg"):
-        msg_id_raw = node.get("data-msg-id") or node.get("id", "").lstrip("message-")
-        try:
-            msg_id = int(msg_id_raw)
-        except (TypeError, ValueError):
-            continue
-        text_node = node.find("div", class_="chat-msg-text")
-        text = _text(text_node)
-        author_node = node.find("div", class_="chat-msg-author")
-        author = _text(author_node)
-        author_id_raw = author_node.get("data-user-id") if author_node else None
-        author_id = int(author_id_raw) if author_id_raw and author_id_raw.isdigit() else None
-        chat_link = node.find_parent("div", class_="chat")
-        chat_id = None
-        if chat_link:
-            cid = chat_link.get("data-node")
-            try:
-                chat_id = int(cid) if cid else None
-            except ValueError:
-                chat_id = cid
-        img = node.find("a", class_="chat-img")
-        image_link = urljoin(_BASE_URL, img["href"]) if img and img.get("href") else None
-        messages.append({
-            "id": msg_id,
-            "text": text,
-            "chat_id": chat_id,
-            "author": author,
-            "author_id": author_id,
-            "image_link": image_link,
-            "html": str(node),
-            "timestamp": None,
-            "is_incoming": False,
-        })
-    return messages
-
-
-def parse_chats(html: str) -> list:
+def parse_trade_page(html: str) -> tuple[str | None, list[dict], list[dict]]:
     soup = BeautifulSoup(html, "lxml")
-    chats = []
-    for node in soup.find_all("a", class_="contact-item"):
-        cid_raw = node.get("data-id") or node.get("data-node")
-        if not cid_raw:
-            href = node.get("href", "")
-            m = re.search(r"node=(\d+)", href)
-            if m:
-                cid_raw = m.group(1)
-        try:
-            chat_id = int(cid_raw) if cid_raw else 0
-        except (TypeError, ValueError):
-            chat_id = 0
-        name = _text(node.find("div", class_="media-user-name"))
-        if not name:
-            name = _text(node.find("div", class_="contact-item-name")) or _text(node)
-        last_text = _text(node.find("div", class_="contact-item-message"))
-        last_date = _text(node.find("div", class_="contact-item-time"))
-        counter = node.find(class_=re.compile(r"counter|unread"))
-        unread = 0
-        if counter and counter.get_text(strip=True).isdigit():
-            unread = int(counter.get_text(strip=True))
-        last_msg_id_raw = node.get("data-node-msg") or node.get("data-user-msg")
-        last_msg_id = int(last_msg_id_raw) if last_msg_id_raw and last_msg_id_raw.isdigit() else None
-        chats.append({
-            "id": chat_id,
-            "name": name or "",
-            "last_message_text": last_text,
-            "last_message_author": None,
-            "last_message_date": last_date,
-            "unread_count": unread,
-            "interlocutor_id": None,
-        })
-    return chats
-
-
-def parse_orders(html: str) -> tuple:
-    soup = BeautifulSoup(html, "lxml")
-    orders = []
+    orders: list[dict] = []
     for node in soup.find_all("a", class_="tc-item"):
         href = node.get("href", "")
         if "/orders/" in href:
@@ -327,7 +264,7 @@ def parse_orders(html: str) -> tuple:
     return None, orders, []
 
 
-def parse_order(html: str, order_id: str) -> dict:
+def parse_order_html(html: str, order_id: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
     description = _text(soup.find("h1", class_="order-header")) or ""
     price_node = soup.find("div", class_="order-info")
@@ -377,7 +314,7 @@ def parse_order(html: str, order_id: str) -> dict:
     }
 
 
-def parse_my_lots(html: str) -> list:
+def parse_my_lots(html: str) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     lots = []
     for node in soup.find_all("a", class_="tc-item"):
@@ -388,32 +325,22 @@ def parse_my_lots(html: str) -> list:
             continue
         desc = _text(node.find("div", class_="tc-item-text")) or ""
         price_text = _text(node.find("div", class_="tc-price")) or "0"
-        price = _parse_price(price_text)
-        currency = _detect_currency(price_text)
         amount_text = _text(node.find("div", class_="tc-amount"))
-        amount = _parse_amount(amount_text) if amount_text else None
-        views_text = _text(node.find("div", class_="tc-views"))
-        views = int(views_text) if views_text and views_text.isdigit() else None
         sub_node = node.find("div", class_="tc-subcategory")
-        subcategory = _text(sub_node)
-        sub_id_raw = sub_node.get("data-subcategory") if sub_node else None
-        sub_id = int(sub_id_raw) if sub_id_raw and sub_id_raw.isdigit() else None
-        active = "tc-status-active" in (node.get("class") or [])
         lots.append({
             "id": lot_id,
             "description": desc,
-            "price": price,
-            "currency": currency,
-            "amount": amount,
-            "views": views,
-            "subcategory": subcategory,
-            "subcategory_id": sub_id,
-            "active": active,
+            "price": _parse_price(price_text),
+            "currency": _detect_currency(price_text),
+            "amount": _parse_amount(amount_text) if amount_text else None,
+            "subcategory": _text(sub_node),
+            "subcategory_id": None,
+            "active": "tc-status-active" in (node.get("class") or []),
         })
     return lots
 
 
-def parse_categories(html: str) -> list:
+def parse_categories(html: str) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     out = []
     for game_node in soup.find_all("div", class_="game-title"):
@@ -434,7 +361,7 @@ def parse_categories(html: str) -> list:
     return out
 
 
-def parse_subcategories(html: str, category_id: int) -> list:
+def parse_subcategories(html: str, category_id: int) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
     result = []
     for sub_node in soup.find_all("a", class_="subcategory"):
@@ -462,9 +389,6 @@ def parse_lot_fields(html: str) -> dict:
             elif inp.name == "select":
                 opt = inp.find("option", selected=True) or inp.find("option")
                 fields[name] = opt.get("value", "") if opt else ""
-    lot_id_input = soup.find("input", {"name": "offer_id"})
-    if lot_id_input and lot_id_input.get("value", "").isdigit():
-        fields["lot_id"] = int(lot_id_input["value"])
     return fields
 
 
@@ -494,9 +418,4 @@ def _detect_currency(text: str) -> str:
 
 
 def _map_status(status_class: str) -> str:
-    mapping = {
-        "paid": "paid",
-        "closed": "closed",
-        "refunded": "refunded",
-    }
-    return mapping.get(status_class, "closed")
+    return {"paid": "paid", "closed": "closed", "refunded": "refunded"}.get(status_class, "closed")
