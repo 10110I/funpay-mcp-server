@@ -62,11 +62,13 @@ class FunPayAccount:
         return Balance(**data)
 
     def get_chats(self) -> list[ChatShortcut]:
-        response = self.client.get("chat", raise_not_200=True)
+        response = self.client.get("chat/", raise_not_200=True)
         self.client.update_csrf_from_html(response.text)
         return [ChatShortcut(**c) for c in parsers.parse_chats(response.text)]
 
     def get_chat_history(self, chat_id: int | str, last_message_id: int | None = None) -> list[Message]:
+        if self.client.csrf_token is None:
+            self.initialize()
         params: dict[str, Any] = {"node": chat_id}
         if last_message_id is not None:
             params["last_message"] = last_message_id
@@ -74,15 +76,31 @@ class FunPayAccount:
             "accept": "*/*",
             "x-requested-with": "XMLHttpRequest",
         }
-        response = self.client.get("chat/history", headers=headers, raise_not_200=True, **params)
-        self.client.update_csrf_from_html(response.text)
-        raw_messages = parsers.parse_chat_history(response.text)
+        try:
+            response = self.client.get("chat/history", headers=headers, raise_not_200=True, **params)
+        except Exception:
+            return []
+        raw_text = response.text
+        self.client.update_csrf_from_html(raw_text)
+        if raw_text.strip().startswith("{"):
+            try:
+                import json
+                data = json.loads(raw_text)
+            except ValueError:
+                data = None
+        else:
+            data = None
+        if data is not None:
+            raw_messages = parsers.parse_chat_history(data)
+        else:
+            raw_messages = parsers.parse_chat_history(raw_text)
         messages = []
         for m in raw_messages:
             m["chat_id"] = m.get("chat_id") or chat_id
-            m["is_incoming"] = bool(m.get("author_id") and m.get("author_id") != self.client.id)
-            m["timestamp"] = None
-            messages.append(Message(**{k: v for k, v in m.items() if k in Message.model_fields}))
+            if "is_incoming" not in m:
+                m["is_incoming"] = bool(m.get("author_id") and m.get("author_id") != self.client.id)
+            allowed = {k: v for k, v in m.items() if k in Message.model_fields}
+            messages.append(Message(**allowed))
         return messages
 
     def send_message(

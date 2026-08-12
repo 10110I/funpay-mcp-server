@@ -151,8 +151,62 @@ def parse_balance(html: str) -> dict:
     }
 
 
-def parse_chat_history(html: str) -> list:
-    soup = BeautifulSoup(html, "lxml")
+def parse_chat_history(payload) -> list:
+    if not payload:
+        return []
+    if isinstance(payload, str):
+        s = payload.strip()
+        if s.startswith("{"):
+            try:
+                import json
+                data = json.loads(s)
+            except ValueError:
+                soup = BeautifulSoup(payload, "lxml")
+                return _parse_chat_history_html(soup)
+        else:
+            soup = BeautifulSoup(payload, "lxml")
+            return _parse_chat_history_html(soup)
+    else:
+        data = payload
+    messages = []
+    chat = data.get("chat", data) if isinstance(data, dict) else {}
+    node = chat.get("node", {}) if isinstance(chat, dict) else {}
+    chat_id = node.get("id") if isinstance(node, dict) else None
+    raw_msgs = chat.get("messages", []) if isinstance(chat, dict) else []
+    for raw in raw_msgs:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            msg_id = int(raw.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        text = raw.get("text") or raw.get("message")
+        author = raw.get("author") or raw.get("authorName") or raw.get("username")
+        author_id = raw.get("author_id") or raw.get("userId") or raw.get("user_id")
+        try:
+            author_id = int(author_id) if author_id is not None else None
+        except (TypeError, ValueError):
+            author_id = None
+        image_link = raw.get("image") or raw.get("imageLink")
+        timestamp = raw.get("time") or raw.get("timestamp") or raw.get("date")
+        incoming = raw.get("incoming")
+        if incoming is None:
+            incoming = bool(raw.get("isIncoming"))
+        messages.append({
+            "id": msg_id,
+            "text": text,
+            "chat_id": chat_id,
+            "author": author,
+            "author_id": author_id,
+            "image_link": image_link,
+            "html": None,
+            "timestamp": timestamp,
+            "is_incoming": bool(incoming),
+        })
+    return messages
+
+
+def _parse_chat_history_html(soup) -> list:
     messages = []
     for node in soup.find_all("div", class_="chat-msg"):
         msg_id_raw = node.get("data-msg-id") or node.get("id", "").lstrip("message-")
@@ -184,6 +238,8 @@ def parse_chat_history(html: str) -> list:
             "author_id": author_id,
             "image_link": image_link,
             "html": str(node),
+            "timestamp": None,
+            "is_incoming": False,
         })
     return messages
 
@@ -192,34 +248,35 @@ def parse_chats(html: str) -> list:
     soup = BeautifulSoup(html, "lxml")
     chats = []
     for node in soup.find_all("a", class_="contact-item"):
-        cid_raw = node.get("data-node") or node.get("href", "").rsplit("/", 1)[-1]
+        cid_raw = node.get("data-id") or node.get("data-node")
+        if not cid_raw:
+            href = node.get("href", "")
+            m = re.search(r"node=(\d+)", href)
+            if m:
+                cid_raw = m.group(1)
         try:
-            chat_id = int(cid_raw)
+            chat_id = int(cid_raw) if cid_raw else 0
         except (TypeError, ValueError):
-            chat_id = cid_raw
-        name = _text(node.find("div", class_="contact-item-name")) or _text(node)
-        last_msg_node = node.find("div", class_="contact-item-last-message")
-        last_text = _text(last_msg_node.find("div", class_="message-text")) if last_msg_node else None
-        last_author = _text(last_msg_node.find("div", class_="message-author")) if last_msg_node else None
-        last_date = None
-        if last_msg_node:
-            time_node = last_msg_node.find("div", class_="message-date")
-            if time_node:
-                last_date = time_node.get("title") or _text(time_node)
-        counter = node.find("div", class_="counter")
+            chat_id = 0
+        name = _text(node.find("div", class_="media-user-name"))
+        if not name:
+            name = _text(node.find("div", class_="contact-item-name")) or _text(node)
+        last_text = _text(node.find("div", class_="contact-item-message"))
+        last_date = _text(node.find("div", class_="contact-item-time"))
+        counter = node.find(class_=re.compile(r"counter|unread"))
         unread = 0
-        if counter and counter.text.strip().isdigit():
-            unread = int(counter.text.strip())
-        interlocutor_raw = node.get("data-user-id")
-        interlocutor_id = int(interlocutor_raw) if interlocutor_raw and interlocutor_raw.isdigit() else None
+        if counter and counter.get_text(strip=True).isdigit():
+            unread = int(counter.get_text(strip=True))
+        last_msg_id_raw = node.get("data-node-msg") or node.get("data-user-msg")
+        last_msg_id = int(last_msg_id_raw) if last_msg_id_raw and last_msg_id_raw.isdigit() else None
         chats.append({
             "id": chat_id,
             "name": name or "",
             "last_message_text": last_text,
-            "last_message_author": last_author,
+            "last_message_author": None,
             "last_message_date": last_date,
             "unread_count": unread,
-            "interlocutor_id": interlocutor_id,
+            "interlocutor_id": None,
         })
     return chats
 
