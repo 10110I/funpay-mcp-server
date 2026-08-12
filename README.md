@@ -1,81 +1,110 @@
 # FunPay MCP Server
 
-MCP server exposing the FunPay account API to AI agents. Lets an agent read
-chats, manage lots, refund orders, view balances and full order history
-through the Model Context Protocol. Talks directly to FunPay; no Telegram or
-external dependencies.
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](#)
+[![MCP](https://img.shields.io/badge/MCP-1.x-purple.svg)](#)
+[![FunPay](https://img.shields.io/badge/FunPay-API-orange.svg)](#)
+[![Tests](https://img.shields.io/badge/Tests-7%2F7-brightgreen.svg)](#)
+[![License](https://img.shields.io/badge/AGPL_3.0-green.svg)](LICENSE)
+[![Private](https://img.shields.io/badge/Repo-Private-lightgrey.svg)](#)
 
-## Tools
+**FunPay MCP Server** — это MCP-сервер (Model Context Protocol), предоставляющий AI-агентам полный программный доступ к аккаунту FunPay: чтение чатов и заказов, создание и редактирование лотов, возвраты средств и многое другое.
 
-### Read-only
-- `get_me()` - returns the authenticated profile (id, username, active counts)
-- `get_user(user_id)` - public profile of any FunPay user
-- `get_balance(lot_id=0)` - RUB / USD / EUR balances, total and available
-- `get_chats()` - all chat shortcuts
-- `get_chat_history(chat_id, last_message_id=None)` - up to 100 latest messages in a chat
-- `get_sales(include_paid, include_closed, include_refunded, start_from, limit)` - order list
-- `get_order(order_id)` - full order detail
-- `get_my_lots(subcategory_id)` - seller's lots in a subcategory
-- `get_lot_fields(lot_id)` - editable form fields of a lot
-- `get_categories()` - top-level categories
-- `get_subcategories(category_id)` - subcategories of a category
-- `raise_lots(lot_ids)` - re-list given lots in the catalog (rate-limited)
+Сервер работает напрямую с web-API FunPay, без Telegram и сторонних зависимостей, и реализует тот же поток запросов, что и [FunPayCardinal](https://github.com/sidor0912/FunPayCardinal), но без наследования его кода.
 
-### Mutating
-- `send_message(chat_id, text, interlocutor_id=None)`
-- `refund(order_id)`
-- `save_lot(lot_id, fields)` - create or update a lot
-- `delete_lot(lot_id)`
+**FunPay MCP Server** is an MCP server that gives AI agents full programmatic access to a FunPay account: read chats and orders, create and edit lots, refund payments, and more. It talks directly to FunPay's web API, with no Telegram or third-party dependencies, and reproduces the request flow used by [FunPayCardinal](https://github.com/sidor0912/FunPayCardinal) without forking its code.
 
-## Install
+---
 
+## ⚡ Возможности / Features
+
+### 💬 Чаты и сообщения / Chats and messages
+* **`get_chats()`** — список всех чатов с превью последнего сообщения и отметкой непрочитанных.
+* **`get_chat_history(chat_id, last_message_id=None)`** — история сообщений конкретного чата (входящие/исходящие, автор, таймстамп, изображения).
+* **`get_chats_histories(chat_ids)`** — пакетное чтение историй нескольких чатов одним запросом.
+* **`send_message(chat_id, text, interlocutor_id=None)`** — отправка сообщения в чат.
+* **`get_chats()` / `get_chat_history()` / `get_chats_histories()` / `send_message()`** — full chat read/write via FunPay's `runner/` long-polling endpoint, same approach as FunPayCardinal.
+
+### 📦 Заказы / Orders
+* **`get_orders_counters()`** — счётчики активных продаж и покупок через `runner/orders_counters`.
+* **`get_sales(include_paid, include_closed, include_refunded, limit)`** — список заказов со страницы «Мои продажи» с полным описанием, ценой, валютой, покупателем, статусом и датой.
+* **`get_order(order_id)`** — детальная карточка заказа: описание, цена, параметры заказа, продавец, покупатель, статус.
+* **`refund(order_id)`** — оформление возврата средств покупателю.
+
+### 🏪 Лоты и категории / Lots and categories
+* **`get_my_lots(subcategory_id)`** — все ваши лоты в указанной подкатегории.
+* **`get_lot_fields(lot_id)`** — текущие значения полей формы редактирования лота.
+* **`save_lot(lot_id, fields)`** — создание или обновление лота.
+* **`delete_lot(lot_id)`** — деактивация (удаление) лота.
+* **`raise_lots(lot_ids)`** — поднятие лотов в каталоге (rate-limited).
+* **`get_categories()`** — список категорий (по играм) с подкатегориями.
+* **`get_subcategories(category_id)`** — подкатегории конкретной категории.
+
+### 👤 Профиль и баланс / Profile and balance
+* **`get_me()`** — собственный профиль: id, username, активные счётчики.
+* **`get_user(user_id)`** — публичный профиль любого пользователя FunPay.
+* **`get_balance()`** — баланс в RUB, USD и EUR (доступно и всего).
+
+---
+
+## 📦 Установка / Installation
+
+### Требования / Requirements
+* Python **3.10+**
+* Действующий аккаунт FunPay
+* `golden_key` cookie и `User-Agent` из браузера, в котором вы авторизованы на FunPay
+
+### Установка из исходного кода / Install from source
 ```bash
+git clone https://github.com/fakelag28/funpay-mcp-server.git
+cd funpay-mcp-server
 python -m venv .venv
 source .venv/bin/activate
 pip install -e .
 ```
 
-## Run
+---
 
-The server reads the golden_key from environment. The key is **never**
-accepted as a CLI argument or hard-coded in the repo.
+## ⚙️ Первичная настройка / Setup
+
+### 1. Получите `golden_key` / Get the `golden_key`
+1. Авторизуйтесь на https://funpay.com в браузере Chromium.
+2. Откройте DevTools (F12) → **Application** → **Cookies** → `https://funpay.com`.
+3. Скопируйте значение cookie **`golden_key`**.
+4. Также скопируйте значение **User-Agent** браузера: **DevTools** → **Network** → любой запрос → **Headers** → **User-Agent**.
+
+### 2. Запуск сервера / Run the server
+`golden_key` **никогда** не принимается через аргументы CLI и не хранится в коде. Используйте переменные окружения:
 
 ```bash
-export FUNPAY_GOLDEN_KEY="<your golden_key cookie value>"
-export FUNPAY_USER_AGENT="<user-agent of the browser where you are logged in>"
+export FUNPAY_GOLDEN_KEY="<ваш golden_key>"
+export FUNPAY_USER_AGENT="<ваш User-Agent>"
 python -m funpay_mcp
 ```
 
-Or with `uv`:
-
+Или через `.env`:
 ```bash
-uv run --with funpay-mcp-server python -m funpay_mcp
+cp .env.example .env
+# отредактируйте .env, затем:
+export $(cat .env | xargs)
+python -m funpay_mcp
 ```
 
-### Getting the golden_key
+### Переменные окружения / Environment variables
 
-1. Log in to https://funpay.com in a Chromium browser.
-2. Open DevTools (F12) -> Application -> Cookies -> https://funpay.com
-3. Copy the value of the `golden_key` cookie.
-4. Copy the browser's `User-Agent` from DevTools -> Network -> any request.
-
-Both values are required. Without the matching user-agent, FunPay may
-reject requests.
-
-### Configuration
-
-| Variable | Required | Default | Description |
+| Переменная | Обязательна | По умолчанию | Описание |
 |---|---|---|---|
-| `FUNPAY_GOLDEN_KEY` | yes | - | Value of the `golden_key` cookie |
-| `FUNPAY_USER_AGENT` | no | Chrome 124 Linux | Browser User-Agent |
-| `FUNPAY_TIMEOUT` | no | 15 | HTTP timeout, seconds |
-| `FUNPAY_LOCALE` | no | `ru` | `ru`, `en` or `uk` |
-| `FUNPAY_PROXY` | no | - | Single URL, e.g. `socks5://localhost:1080` |
+| `FUNPAY_GOLDEN_KEY` | ✅ | — | Значение cookie `golden_key` |
+| `FUNPAY_USER_AGENT` | ❌ | Chrome 124 Linux | User-Agent браузера с активной сессией |
+| `FUNPAY_TIMEOUT` | ❌ | `15` | HTTP timeout, секунды |
+| `FUNPAY_LOCALE` | ❌ | `ru` | `ru`, `en` или `uk` |
+| `FUNPAY_PROXY` | ❌ | — | Один URL, например `socks5://localhost:1080` |
 
-## MCP client config
+---
 
-Claude Desktop, Cursor or any MCP client:
+## 🧩 Подключение к MCP-клиенту / Connecting an MCP client
 
+### Claude Desktop
+В `claude_desktop_config.json`:
 ```json
 {
   "mcpServers": {
@@ -83,46 +112,63 @@ Claude Desktop, Cursor or any MCP client:
       "command": "python",
       "args": ["-m", "funpay_mcp"],
       "env": {
-        "FUNPAY_GOLDEN_KEY": "<your key>",
-        "FUNPAY_USER_AGENT": "<your user-agent>"
+        "FUNPAY_GOLDEN_KEY": "<ваш ключ>",
+        "FUNPAY_USER_AGENT": "<ваш UA>"
       }
     }
   }
 }
 ```
 
-## Security notes
+### Cursor / любой MCP-клиент
+Аналогично: зарегистрируйте сервер как `funpay` и передайте `FUNPAY_GOLDEN_KEY` / `FUNPAY_USER_AGENT` через env.
 
-- The golden_key is the equivalent of your password. Do not commit it, do
-  not paste it into chat logs, do not log it. This repo's `.env.example`
-  is a template, not a real value.
-- Rotate the key (`funpay.com` -> account settings -> sign out everywhere)
-  if it leaks.
-- The server is single-account; the golden_key is set per process.
+---
 
-## Development
+## 🔧 Разработка / Development
 
 ```bash
 pip install -e .[dev]
-pytest
-ruff check src/
+pytest                          # 7 unit-тестов
+FUNPAY_GOLDEN_KEY=*** \
+  FUNPAY_USER_AGENT=*** \
+  python tests/test_live.py     # live-тест против реального FunPay
 ```
 
-## How it works
+### Структура проекта / Project layout
+```
+funpay-mcp-server/
+├── src/funpay_mcp/
+│   ├── client.py     # HTTP-клиент, golden_key, PHPSESSID, CSRF, runner/ polling
+│   ├── parsers.py    # JSON-парсер runner-ответов + HTML-парсер trade-страницы
+│   ├── account.py    # 17 методов бизнес-логики
+│   ├── models.py     # 10 Pydantic-моделей
+│   └── server.py     # FastMCP: 17 @mcp.tool() регистраций
+├── tests/
+│   ├── test_smoke.py # 7 unit-тестов
+│   └── test_live.py  # live-тест (требует golden_key)
+├── pyproject.toml
+├── .env.example
+└── .gitignore
+```
 
-This server reproduces the request flow that the FunPay web app uses. The
-endpoints, cookies, headers and CSRF handling here were derived from
-observing live traffic and are intentionally independent of any existing
-FunPay library.
+### Архитектура / Architecture
+* **HTTP-клиент** использует `runner/` long-polling endpoint (как в FunPayCardinal) для получения реальных данных чатов и счётчиков заказов. `runner/` возвращает JSON с типизированными объектами, а не HTML, что упрощает парсинг и позволяет читать сразу несколько чатов одним запросом.
+* **CSRF-токен** извлекается из атрибута `data-app-data` на главной странице и автоматически обновляется при каждом успешном ответе.
+* **Throttle** 400 мс между запросами защищает от FunPay anti-flood правил.
+* **`golden_key` хранится только в env**, не логируется, не пишется в файлы, не коммитится.
 
-The HTTP client:
+---
 
-- attaches `golden_key` as a cookie to every request
-- parses `csrf_token` from the `data-app-data` attribute on the home page
-  and refreshes it from every HTML response
-- throttles requests to one every 400 ms to avoid FunPay anti-flood rules
-- tracks `PHPSESSID` from the session cookie and replays it on subsequent
-  requests
+## 🔒 Безопасность / Security
 
-The HTML parsers use `BeautifulSoup` with `lxml` and only rely on the
-public FunPay DOM structure.
+* `golden_key` — это эквивалент вашего пароля от FunPay. **Никогда** не коммитьте его, не вставляйте в публичные чаты и не логируйте. Если ключ утёк — немедленно смените его в настройках аккаунта FunPay (выйдите из всех сессий).
+* Все **mutating**-операции (`send_message`, `refund`, `save_lot`, `delete_lot`, `raise_lots`) рекомендуется вызывать только по явному одобрению пользователя в чате с AI-агентом.
+* Сервер single-account: один `golden_key` на один процесс.
+
+---
+
+## 📄 Лицензия / License
+
+Этот проект распространяется под лицензией **AGPL-3.0**. См. файл [LICENSE](LICENSE).
+This project is licensed under the **AGPL-3.0** License. See [LICENSE](LICENSE).
