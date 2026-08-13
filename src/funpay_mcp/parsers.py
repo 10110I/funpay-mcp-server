@@ -187,35 +187,38 @@ def parse_profile(html: str) -> dict:
 
 
 def parse_balance(html: str) -> dict:
+    """Parse the FunPay balance page and return available / total per currency.
+
+    FunPay's current ``/account/balance`` page renders the three currency
+    balances (RUB, USD, EUR) inside a single ``balances-list`` block, each
+    value wrapped in ``<span class="balances-value">…</span>`` and delimited
+    by ``balances-delimiter`` spans. The new UI no longer distinguishes
+    between ``total`` and ``available`` — only the withdrawable balance is
+    shown — so the same number is mirrored into both fields for backwards
+    compatibility with callers that still expect ``Balance.total_*`` and
+    ``Balance.available_*``.
+    """
     soup = BeautifulSoup(html, "lxml")
-    badge = soup.find(class_=re.compile(r"badge-balance"))
-    if not badge:
-        badge = soup.find("span", class_="balance")
-    if not badge:
-        sel = soup.find("select", {"name": "method"})
-        if sel:
-            return {
-                "total_rub": float(sel["data-balance-total-rub"]),
-                "available_rub": float(sel["data-balance-rub"]),
-                "total_usd": float(sel["data-balance-total-usd"]),
-                "available_usd": float(sel["data-balance-usd"]),
-                "total_eur": float(sel["data-balance-total-eur"]),
-                "available_eur": float(sel["data-balance-eur"]),
-            }
-        raise ValueError("balance widget not found")
-    text = badge.get_text(" ", strip=True)
-    m = re.search(r"([\d.,]+)", text)
-    if not m:
-        raise ValueError("balance number not parsed")
-    value = float(m.group(1).replace(",", "."))
-    return {
-        "total_rub": value if "₽" in text or "руб" in text.lower() else 0.0,
-        "available_rub": value if "₽" in text or "руб" in text.lower() else 0.0,
-        "total_usd": value if "$" in text else 0.0,
-        "available_usd": value if "$" in text else 0.0,
-        "total_eur": value if "€" in text else 0.0,
-        "available_eur": value if "€" in text else 0.0,
-    }
+    list_node = soup.select_one("span.balances-list")
+    if list_node:
+        values: list[tuple[str, float]] = []
+        for span in list_node.select("span.balances-value"):
+            text = span.get_text(" ", strip=True)
+            currency = _detect_currency(text)
+            amount = _parse_balance_amount(text)
+            values.append((currency, amount))
+        rub = next((v for c, v in values if c == "RUB"), 0.0)
+        usd = next((v for c, v in values if c == "USD"), 0.0)
+        eur = next((v for c, v in values if c == "EUR"), 0.0)
+        return {
+            "total_rub": rub,
+            "available_rub": rub,
+            "total_usd": usd,
+            "available_usd": usd,
+            "total_eur": eur,
+            "available_eur": eur,
+        }
+    raise ValueError("balance widget not found")
 
 
 def parse_trade_page(html: str) -> tuple[str | None, list[dict], list[dict]]:
@@ -398,6 +401,26 @@ def _parse_price(text: str) -> float:
     if len(parts) > 1:
         cleaned = "".join(parts[:-1]) + "." + parts[-1]
     return float(cleaned) if cleaned else 0.0
+
+
+def _parse_balance_amount(text: str) -> float:
+    """Extract the numeric amount from a balances-value span like ``"0.54 ₽"``.
+
+    Falls back to ``0.0`` when the span has no digits (e.g. an empty cell)
+    instead of raising — the surrounding parser will already report missing
+    widgets separately, and a malformed single value should not abort the
+    whole ``get_balance()`` call.
+    """
+    cleaned = re.sub(r"[^\d.,]", "", text).replace(",", ".").strip()
+    if not cleaned:
+        return 0.0
+    parts = cleaned.split(".")
+    if len(parts) > 1:
+        cleaned = "".join(parts[:-1]) + "." + parts[-1]
+    try:
+        return float(cleaned)
+    except ValueError:
+        return 0.0
 
 
 def _parse_amount(text: str):

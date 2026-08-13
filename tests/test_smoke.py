@@ -75,6 +75,48 @@ def test_balance_parser_missing_widget() -> None:
         parse_balance("<html></html>")
 
 
+def test_balance_parser_new_widget() -> None:
+    from funpay_mcp.parsers import parse_balance
+    html = (
+        '<html><body>'
+        '<h1 class="page-header balances-header">'
+        'Финансы'
+        '<span class="balances-list">'
+        '<span class="balances-delimiter">·</span>'
+        '<span class="balances-value">0.54 ₽</span>'
+        '<span class="balances-delimiter">·</span>'
+        '<span class="balances-value">0 $</span>'
+        '<span class="balances-delimiter">·</span>'
+        '<span class="balances-value">0 €</span>'
+        '</span>'
+        '</h1>'
+        '</body></html>'
+    )
+    data = parse_balance(html)
+    assert data == {
+        "total_rub": 0.54, "available_rub": 0.54,
+        "total_usd": 0.0, "available_usd": 0.0,
+        "total_eur": 0.0, "available_eur": 0.0,
+    }
+
+
+def test_balance_parser_handles_missing_currency() -> None:
+    """A balances-list missing one of the currencies must default to 0, not raise."""
+    from funpay_mcp.parsers import parse_balance
+    html = (
+        '<html><body>'
+        '<span class="balances-list">'
+        '<span class="balances-value">1234.50 ₽</span>'
+        '</span>'
+        '</body></html>'
+    )
+    data = parse_balance(html)
+    assert data["total_rub"] == 1234.5
+    assert data["available_rub"] == 1234.5
+    assert data["total_usd"] == 0.0
+    assert data["total_eur"] == 0.0
+
+
 def test_models_serialize() -> None:
     from funpay_mcp.models import Profile, Balance, Message
     p = Profile(id=1, username="alice")

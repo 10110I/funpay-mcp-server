@@ -58,7 +58,7 @@ class FunPayAccount:
 
     def get_balance(self) -> Balance:
         self.client.ensure_initialized()
-        response = self.client.get("", raise_not_200=True)
+        response = self.client.get("account/balance", raise_not_200=True)
         data = parsers.parse_balance(response.text)
         return Balance(**data)
 
