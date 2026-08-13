@@ -3,9 +3,9 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg?logo=python&logoColor=white)](#)
 [![MCP](https://img.shields.io/badge/MCP-1.x-purple.svg)](#)
 [![FunPay](https://img.shields.io/badge/FunPay-API-orange.svg)](#)
-[![Tests](https://img.shields.io/badge/Tests-7%2F7-brightgreen.svg)](#)
+[![Tests](https://img.shields.io/badge/Tests-9%2F9-brightgreen.svg)](#)
 [![License](https://img.shields.io/badge/AGPL_3.0-green.svg)](LICENSE)
-[![Private](https://img.shields.io/badge/Repo-Private-lightgrey.svg)](#)
+[![Public](https://img.shields.io/badge/Repo-Public-blue.svg)](#)
 
 **FunPay MCP Server** — это MCP-сервер (Model Context Protocol), предоставляющий AI-агентам полный программный доступ к аккаунту FunPay: чтение чатов и заказов, создание и редактирование лотов, возвраты средств и многое другое.
 
