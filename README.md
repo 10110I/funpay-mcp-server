@@ -20,10 +20,10 @@
 
 ## Установка
 
-Python **3.11.5+**, [uv](https://docs.astral.sh/uv/). Используйте ветку исправлений до её отдельного принятия в `main`:
+Python **3.11.5+**, [uv](https://docs.astral.sh/uv/). Исправленная версия доступна в основной ветке `main`:
 
 ```bash
-git clone --branch fix/audit-hardening https://github.com/10110I/funpay-mcp-server.git
+git clone --branch main https://github.com/10110I/funpay-mcp-server.git
 cd funpay-mcp-server
 uv sync --frozen
 ```
