@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
-OrderStatus = Literal["paid", "closed", "refunded"]
+OrderStatus = Literal["paid", "closed", "refunded", "unknown"]
 Currency = Literal["RUB", "USD", "EUR"]
 
 
@@ -126,15 +126,21 @@ class SubCategory(BaseModel):
 class SendMessageResult(BaseModel):
     message: Message
     chat_id: int | str
+    request_id: Optional[str] = None
+    replayed: bool = False
 
 
 class RefundResult(BaseModel):
     order_id: str
     success: bool
     message: Optional[str] = None
+    request_id: Optional[str] = None
+    replayed: bool = False
 
 
 class SaveLotResult(BaseModel):
     lot_id: int
     success: bool
     message: Optional[str] = None
+    request_id: Optional[str] = None
+    replayed: bool = False

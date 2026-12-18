@@ -1,9 +1,9 @@
 """Parsers for FunPay runner/ JSON responses and trade page HTML."""
+
 from __future__ import annotations
 
 import re
-from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -50,18 +50,22 @@ def parse_chat_bookmarks(objects: list[dict]) -> list[dict]:
             last_date = _text(node.find("div", class_="contact-item-time"))
             unread = "unread" in (node.get("class") or [])
             last_msg_id_raw = node.get("data-node-msg") or node.get("data-user-msg")
-            last_msg_id = int(last_msg_id_raw) if last_msg_id_raw and last_msg_id_raw.isdigit() else None
-            chats.append({
-                "id": chat_id,
-                "name": name or "",
-                "last_message_text": last_text,
-                "last_message_author": None,
-                "last_message_date": last_date,
-                "unread_count": 1 if unread else 0,
-                "interlocutor_id": None,
-                "tag": obj.get("tag"),
-                "last_message_id": last_msg_id,
-            })
+            last_msg_id = (
+                int(last_msg_id_raw) if last_msg_id_raw and last_msg_id_raw.isdigit() else None
+            )
+            chats.append(
+                {
+                    "id": chat_id,
+                    "name": name or "",
+                    "last_message_text": last_text,
+                    "last_message_author": None,
+                    "last_message_date": last_date,
+                    "unread_count": 1 if unread else 0,
+                    "interlocutor_id": None,
+                    "tag": obj.get("tag"),
+                    "last_message_id": last_msg_id,
+                }
+            )
         return chats
     return []
 
@@ -87,18 +91,20 @@ def parse_chat_history(objects: list[dict], self_id: int | None = None) -> dict[
             text = _extract_message_text(html, author_id)
             author_name = _extract_message_author(html)
             is_incoming = bool(self_id is not None and author_id not in (None, self_id))
-            messages.append({
-                "id": msg_id,
-                "text": text,
-                "chat_id": chat_id_int,
-                "author": author_name,
-                "author_id": author_id,
-                "is_incoming": is_incoming,
-                "image_link": _extract_image_link(html),
-                "timestamp": _extract_message_date(html),
-                "html": html,
-                "tag": obj.get("tag"),
-            })
+            messages.append(
+                {
+                    "id": msg_id,
+                    "text": text,
+                    "chat_id": chat_id_int,
+                    "author": author_name,
+                    "author_id": author_id,
+                    "is_incoming": is_incoming,
+                    "image_link": _extract_image_link(html),
+                    "timestamp": _extract_message_date(html),
+                    "html": html,
+                    "tag": obj.get("tag"),
+                }
+            )
         out[chat_id_int] = messages
     return out
 
@@ -239,7 +245,9 @@ def parse_trade_page(html: str) -> tuple[str | None, list[dict], list[dict]]:
         price = _parse_price(price_text)
         currency = _detect_currency(price_text)
         buyer_node = node.find("div", class_="tc-user")
-        buyer_username = _text(buyer_node.find("div", class_="media-user-name")) if buyer_node else ""
+        buyer_username = (
+            _text(buyer_node.find("div", class_="media-user-name")) if buyer_node else ""
+        )
         buyer_id_raw = buyer_node.get("data-user-id") if buyer_node else None
         buyer_id = int(buyer_id_raw) if buyer_id_raw and buyer_id_raw.isdigit() else 0
         status_class = ""
@@ -252,33 +260,46 @@ def parse_trade_page(html: str) -> tuple[str | None, list[dict], list[dict]]:
         amount_node = node.find("div", class_="tc-amount")
         amount_text = _text(amount_node) if amount_node else None
         amount = _parse_amount(amount_text) if amount_text else None
-        orders.append({
-            "id": order_id,
-            "description": description or "",
-            "price": price,
-            "currency": currency,
-            "buyer_username": buyer_username or "",
-            "buyer_id": buyer_id,
-            "chat_id": node.get("data-node", ""),
-            "status": status,
-            "date": date,
-            "amount": amount,
-        })
+        orders.append(
+            {
+                "id": order_id,
+                "description": description or "",
+                "price": price,
+                "currency": currency,
+                "buyer_username": buyer_username or "",
+                "buyer_id": buyer_id,
+                "chat_id": node.get("data-node", ""),
+                "status": status,
+                "date": date,
+                "amount": amount,
+            }
+        )
     return None, orders, []
 
 
 def parse_order_html(html: str, order_id: str) -> dict:
     soup = BeautifulSoup(html, "lxml")
+    header = soup.select_one(".order-header")
+    identity = soup.select_one("[data-order-id], input[name='order_id']")
+    observed_id = None
+    if identity:
+        observed_id = identity.get("data-order-id") or identity.get("value")
+    if observed_id is None and header:
+        match = re.search(r"#([A-Za-z0-9]+)\b", header.get_text(" ", strip=True))
+        observed_id = match.group(1) if match else None
+    if observed_id != order_id or header is None or soup.select_one(".order-info") is None:
+        raise ValueError("Expected order identity and structure were not found")
     description = _text(soup.find("h1", class_="order-header")) or ""
     price_node = soup.find("div", class_="order-info")
     price = 0.0
     currency = "RUB"
+    price_match = None
     if price_node:
         text = price_node.get_text(" ", strip=True)
-        m = re.search(r"([\d.,]+)\s*(₽|руб|RUB|USD|€|EUR)", text)
-        if m:
-            price = _parse_price(m.group(1))
-            currency = _detect_currency(m.group(2))
+        price_match = re.search(r"(\d[\d\s.,]*)\s*(₽|руб|RUB|\$|USD|€|EUR)", text)
+        if price_match:
+            price = _parse_price(price_match.group(1))
+            currency = _detect_currency(price_match.group(2))
     buyer_node = soup.find("div", class_="order-buyer")
     buyer_username = ""
     buyer_id = 0
@@ -287,16 +308,32 @@ def parse_order_html(html: str, order_id: str) -> dict:
         buyer_id_raw = buyer_node.get("data-user-id")
         if buyer_id_raw and buyer_id_raw.isdigit():
             buyer_id = int(buyer_id_raw)
-    status = "closed"
+    if price_match is None:
+        raise ValueError("Order price was not recognized")
+    status = "unknown"
     status_node = soup.find("div", class_="order-status")
     if status_node:
-        s = status_node.get_text(strip=True).lower()
-        if "выполнен" in s or "заверш" in s:
-            status = "closed"
-        if "оплач" in s:
-            status = "paid"
-        if "возврат" in s:
-            status = "refunded"
+        s = status_node.get_text(" ", strip=True).casefold()
+        status = {
+            "paid": "paid",
+            "оплачен": "paid",
+            "оплачено": "paid",
+            "заказ оплачен": "paid",
+            "closed": "closed",
+            "выполнен": "closed",
+            "заказ выполнен": "closed",
+            "завершён": "closed",
+            "завершен": "closed",
+            "refunded": "refunded",
+            "возврат": "refunded",
+            "возврат выполнен": "refunded",
+            "средства возвращены": "refunded",
+            "деньги возвращены": "refunded",
+        }.get(s, "unknown")
+    seller = soup.select_one(".order-seller")
+    seller_id = seller.get("data-user-id") if seller else None
+    seller_name = _text(seller.select_one(".media-user-name")) if seller else None
+    chat = soup.select_one("[data-node]")
     params = []
     for row in soup.find_all("div", class_="order-params-row"):
         label = _text(row.find("div", class_="order-params-label"))
@@ -310,7 +347,9 @@ def parse_order_html(html: str, order_id: str) -> dict:
         "currency": currency,
         "buyer_username": buyer_username,
         "buyer_id": buyer_id,
-        "chat_id": "",
+        "seller_id": int(str(seller_id)) if seller_id and str(seller_id).isdigit() else None,
+        "seller_username": seller_name,
+        "chat_id": chat.get("data-node") if chat else "",
         "status": status,
         "parameters": params,
         "raw": {"html_length": len(html)},
@@ -330,63 +369,97 @@ def parse_my_lots(html: str) -> list[dict]:
         price_text = _text(node.find("div", class_="tc-price")) or "0"
         amount_text = _text(node.find("div", class_="tc-amount"))
         sub_node = node.find("div", class_="tc-subcategory")
-        lots.append({
-            "id": lot_id,
-            "description": desc,
-            "price": _parse_price(price_text),
-            "currency": _detect_currency(price_text),
-            "amount": _parse_amount(amount_text) if amount_text else None,
-            "subcategory": _text(sub_node),
-            "subcategory_id": None,
-            "active": "tc-status-active" in (node.get("class") or []),
-        })
+        lots.append(
+            {
+                "id": lot_id,
+                "description": desc,
+                "price": _parse_price(price_text),
+                "currency": _detect_currency(price_text),
+                "amount": _parse_amount(amount_text) if amount_text else None,
+                "subcategory": _text(sub_node),
+                "subcategory_id": None,
+                "active": "tc-status-active" in (node.get("class") or []),
+            }
+        )
     return lots
 
 
 def parse_categories(html: str) -> list[dict]:
     soup = BeautifulSoup(html, "lxml")
-    out = []
-    for game_node in soup.find_all("div", class_="game-title"):
-        game = _text(game_node)
-        subcats = []
-        for sub_node in game_node.find_all_next("a", class_="subcategory", limit=200):
-            parent = sub_node.find_parent("div", class_="game-title")
-            if parent and parent != game_node:
-                break
-            sub_id_raw = sub_node.get("data-id") or sub_node.get("href", "").rsplit("/", 1)[-1]
-            try:
-                sub_id = int(sub_id_raw)
-            except (TypeError, ValueError):
+    games: dict[int, dict] = {}
+    for title in soup.select(".game-title[data-id]"):
+        raw_id = str(title.get("data-id", ""))
+        if not raw_id.isdigit() or int(raw_id) <= 0:
+            continue
+        game_id = int(raw_id)
+        # Never walk into the next game's links or global navigation.
+        container = title.find_parent(class_="promo-game-item") or title.parent
+        if container is None:
+            continue
+        links = container.select(f"ul[data-id='{game_id}'] a[href]")
+        if not links:
+            continue
+        game = games.setdefault(
+            game_id,
+            {"id": game_id, "name": _text(title) or "", "game": _text(title), "subcategories": []},
+        )
+        seen = {(sub["type"], sub["id"]) for sub in game["subcategories"]}
+        for link in links:
+            parts = urlsplit(urljoin(_BASE_URL, str(link["href"])))
+            match = re.fullmatch(r"/(lots|chips)/(\d+)/?", parts.path)
+            if parts.scheme != "https" or parts.netloc != "funpay.com" or not match:
                 continue
-            subcats.append({"id": sub_id, "name": _text(sub_node) or "", "category_id": 0, "type": None})
-        if subcats:
-            out.append({"id": 0, "name": game or "", "game": game, "subcategories": subcats})
-    return out
+            kind, sub_id = match.group(1), int(match.group(2))
+            if sub_id <= 0 or (kind, sub_id) in seen:
+                continue
+            seen.add((kind, sub_id))
+            game["subcategories"].append(
+                {"id": sub_id, "name": _text(link) or "", "category_id": game_id, "type": kind}
+            )
+    return [game for game in games.values() if game["subcategories"]]
 
 
 def parse_subcategories(html: str, category_id: int) -> list[dict]:
-    soup = BeautifulSoup(html, "lxml")
-    result = []
-    for sub_node in soup.find_all("a", class_="subcategory"):
-        sub_id_raw = sub_node.get("data-id") or sub_node.get("href", "").rsplit("/", 1)[-1]
-        try:
-            sub_id = int(sub_id_raw)
-        except (TypeError, ValueError):
-            continue
-        result.append({"id": sub_id, "name": _text(sub_node) or "", "category_id": category_id, "type": None})
-    return result
+    for game in parse_categories(html):
+        if game["id"] == category_id:
+            return game["subcategories"]
+    return []
 
 
-def parse_lot_fields(html: str) -> dict:
+def parse_lot_fields(html: str, lot_id: int | None = None) -> dict:
+    if not html.strip():
+        return {}
     soup = BeautifulSoup(html, "lxml")
     fields = {}
-    for form in soup.find_all("form"):
+    forms = [
+        form
+        for form in soup.find_all("form")
+        if re.search(r"/lots/offer/(save|edit)", str(form.get("action", "")))
+    ]
+    if len(forms) != 1:
+        raise ValueError("Expected lot editor form was not found")
+    for form in forms:
+        identity = form.select_one("input[name='offer_id'], input[name='id']")
+        if lot_id is not None and (identity is None or str(identity.get("value")) != str(lot_id)):
+            raise ValueError("Lot editor identity does not match the requested lot")
         for inp in form.find_all(["input", "textarea", "select"]):
             name = inp.get("name")
-            if not name:
+            if (
+                not name
+                or inp.has_attr("disabled")
+                or name in ("csrf_token", "csrf-token", "golden_key", "PHPSESSID")
+            ):
                 continue
             if inp.name == "input":
-                fields[name] = inp.get("value", "")
+                kind = str(inp.get("type", "text")).lower()
+                if kind in ("submit", "button", "image", "reset", "file"):
+                    continue
+                if kind == "checkbox":
+                    # These are observed control states, not a browser submission.
+                    # Preserve unchecked controls so they can be enabled and verified.
+                    fields[name] = inp.get("value", "on") if inp.has_attr("checked") else "0"
+                elif kind != "radio" or inp.has_attr("checked"):
+                    fields[name] = inp.get("value", "")
             elif inp.name == "textarea":
                 fields[name] = inp.get_text()
             elif inp.name == "select":
@@ -441,4 +514,4 @@ def _detect_currency(text: str) -> str:
 
 
 def _map_status(status_class: str) -> str:
-    return {"paid": "paid", "closed": "closed", "refunded": "refunded"}.get(status_class, "closed")
+    return {"paid": "paid", "closed": "closed", "refunded": "refunded"}.get(status_class, "unknown")
